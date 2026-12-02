@@ -124,7 +124,7 @@ tr.done td { background: var(--ok-bg); }
 <div class="wrap">
   <header>
     <h1>Apartamentos em Valência</h1>
-    <p class="lede">Abra cada anúncio, veja as fotos e marque <strong>Verificado</strong>. Use <strong>♥ Gostei</strong> nos que valem visita e escreva uma nota se quiser. As marcações ficam salvas neste celular. Quando terminar, toque em <strong>Mandar pelo WhatsApp</strong>.</p>
+    <p class="lede">Abra cada anúncio, veja as fotos e marque <strong>Verificado</strong>. Use <strong>♥ Gostei</strong> nos que valem visita e escreva uma nota se quiser. As marcações ficam salvas numa planilha compartilhada, e quem abrir este link vê as mesmas marcações. Se quiser mandar um resumo, toque em <strong>Mandar pelo WhatsApp</strong>.</p>
     <div class="progress">
       <div class="bar" aria-hidden="true"><span id="bar"></span></div>
       <span class="count" id="count">0 de 0 verificados</span>
@@ -358,12 +358,56 @@ function saveLocal() {
   try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
 }
 
+// Endereço do App da Web do Google Apps Script ligado à planilha de marcações.
+const API = "https://script.google.com/macros/s/AKfycbzS_aKIMoLroZ-KK2_SEdKhxnNACk-KoPc6AaEwbdHOEZMeQX_v8IJgCcLuaiTfD-4i/exec";
+const SHARED_OK = "Salvo na planilha compartilhada";
+let online = false;
+
+const chains = {};
 function save(id, patch) {
   state[id] = Object.assign({ v: false, fav: false, nota: "" }, state[id], patch);
   saveLocal();
   paint();
-  setSaveState("Salvo neste celular");
+  if (!API) { setSaveState("Salvo neste celular"); return; }
+  const body = JSON.stringify({ id: id, v: !!state[id].v, fav: !!state[id].fav, nota: String(state[id].nota || "").slice(0, 300) });
+  setSaveState("Salvando…");
+  chains[id] = (chains[id] || Promise.resolve())
+    .then(() => fetch(API, { method: "POST", body: body }))
+    .then(r => r.json())
+    .then(j => {
+      if (!j.ok) throw new Error(j.error || "erro");
+      online = true;
+      setSaveState(SHARED_OK);
+    })
+    .catch(() => setSaveState("Sem conexão com a planilha: salvo só neste celular. Tente de novo mais tarde.", true));
 }
+
+const isDefault = s => !s || (!s.v && !s.fav && !s.nota);
+async function pull() {
+  if (!API) return;
+  try {
+    const r = await fetch(API, { cache: "no-store" });
+    const j = await r.json();
+    if (!j.ok) throw new Error("erro");
+    const remote = j.state || {};
+    const pending = [];
+    for (const id in rows) {
+      if (document.activeElement === rows[id].note) { remote[id] = Object.assign({}, remote[id], { nota: state[id] ? state[id].nota : "" }); continue; }
+      // marcação feita sem conexão: manda para a planilha em vez de perder
+      if (isDefault(remote[id]) && !isDefault(state[id])) { remote[id] = state[id]; pending.push(id); }
+    }
+    state = remote;
+    saveLocal();
+    paint();
+    online = true;
+    setSaveState(SHARED_OK);
+    pending.forEach(id => save(id, {}));
+  } catch (e) {
+    setSaveState(online ? "Sem conexão agora; mostrando as últimas marcações salvas." : "Não consegui abrir a planilha compartilhada. As marcações ficam só neste celular por enquanto.", true);
+  }
+}
+setInterval(() => { if (!document.hidden) pull(); }, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pull(); });
 
 function summary() {
   const lines = ["Apartamentos Valência – minhas marcações"];
@@ -394,7 +438,8 @@ document.getElementById("copyBtn").addEventListener("click", () => {
 function connect() {
   loadLocal();
   paint();
-  setSaveState(Object.keys(state).length ? "Marcações salvas neste celular" : "");
+  if (API) { setSaveState("Carregando marcações…"); pull(); }
+  else setSaveState(Object.keys(state).length ? "Marcações salvas neste celular" : "");
 }
 
 // ---- filters UI
